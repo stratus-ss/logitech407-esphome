@@ -8,6 +8,9 @@ namespace z407_controller {
 
 void Z407Controller::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Z407 Controller...");
+
+  this->input_pref_ = global_preferences->make_preference<uint8_t>(INPUT_PREF_HASH);
+  this->load_input_preference_();
   
   if (this->discovery_mode_) {
     ESP_LOGI(TAG, "Discovery mode enabled - will scan for Z407 devices");
@@ -82,7 +85,9 @@ void Z407Controller::gattc_event_handler(esp_gattc_cb_event_t event,
       this->command_handle_ = 0;
       this->response_handle_ = 0;
       this->set_state_(Z407State::DISCONNECTED);
-      this->set_input_(Z407Input::UNKNOWN);
+      // Keep last known input — the protocol has no poll/query for current
+      // source, and clearing to UNKNOWN made HA show Unknown after every
+      // reconnect/reboot until the user switched input again.
       break;
     }
     
@@ -372,6 +377,37 @@ void Z407Controller::set_state_(Z407State state) {
   }
 }
 
+bool Z407Controller::is_known_input_(Z407Input input) {
+  return input == Z407Input::BLUETOOTH || input == Z407Input::AUX ||
+         input == Z407Input::USB;
+}
+
+void Z407Controller::load_input_preference_() {
+  uint8_t saved = 0;
+  if (!this->input_pref_.load(&saved)) {
+    ESP_LOGD(TAG, "No saved input preference");
+    return;
+  }
+  auto input = static_cast<Z407Input>(saved);
+  if (!is_known_input_(input)) {
+    ESP_LOGW(TAG, "Ignoring invalid saved input value: %u", saved);
+    return;
+  }
+  ESP_LOGI(TAG, "Restored input preference: %s", z407_input_to_string(input));
+  this->current_input_ = input;
+  this->input_callbacks_.call(input);
+}
+
+void Z407Controller::save_input_preference_() {
+  if (!is_known_input_(this->current_input_))
+    return;
+  uint8_t value = static_cast<uint8_t>(this->current_input_);
+  if (this->input_pref_.save(&value)) {
+    ESP_LOGD(TAG, "Saved input preference: %s",
+             z407_input_to_string(this->current_input_));
+  }
+}
+
 void Z407Controller::set_input_(Z407Input input) {
   if (this->current_input_ != input) {
     ESP_LOGI(TAG, "Input changed: %s -> %s",
@@ -379,6 +415,7 @@ void Z407Controller::set_input_(Z407Input input) {
              z407_input_to_string(input));
     this->current_input_ = input;
     this->input_callbacks_.call(input);
+    this->save_input_preference_();
   }
 }
 
