@@ -113,6 +113,7 @@ class Z407Controller : public Component, public ble_client::BLEClientNode {
   Z407Input get_input() const { return this->current_input_; }
   bool is_connected() const { return this->state_ == Z407State::CONNECTED; }
   bool is_ready() const { return this->is_connected(); }
+  static bool is_known_input(Z407Input input);
 
   // Platform component registration
   void register_button(Z407Button *button) { this->buttons_.push_back(button); }
@@ -145,7 +146,7 @@ class Z407Controller : public Component, public ble_client::BLEClientNode {
   void set_input_(Z407Input input);
   void load_input_preference_();
   void save_input_preference_();
-  static bool is_known_input_(Z407Input input);
+  void publish_current_input_();
   
   // Discovery mode
   void start_discovery_();

@@ -374,38 +374,52 @@ void Z407Controller::set_state_(Z407State state) {
              z407_state_to_string(state));
     this->state_ = state;
     this->state_callbacks_.call(state);
+    // Re-publish restored/last-known input once the link is up so the select
+    // entity is not left on HA "unknown" after reboot/reconnect.
+    if (state == Z407State::CONNECTED)
+      this->publish_current_input_();
   }
 }
 
-bool Z407Controller::is_known_input_(Z407Input input) {
+bool Z407Controller::is_known_input(Z407Input input) {
   return input == Z407Input::BLUETOOTH || input == Z407Input::AUX ||
          input == Z407Input::USB;
+}
+
+void Z407Controller::publish_current_input_() {
+  if (!is_known_input(this->current_input_))
+    return;
+  this->input_callbacks_.call(this->current_input_);
 }
 
 void Z407Controller::load_input_preference_() {
   uint8_t saved = 0;
   if (!this->input_pref_.load(&saved)) {
-    ESP_LOGD(TAG, "No saved input preference");
+    ESP_LOGI(TAG, "No saved input preference yet — switch input once to seed it");
     return;
   }
   auto input = static_cast<Z407Input>(saved);
-  if (!is_known_input_(input)) {
-    ESP_LOGW(TAG, "Ignoring invalid saved input value: %u", saved);
+  if (!is_known_input(input)) {
+    ESP_LOGW(TAG, "Ignoring invalid saved input value: %u",
+             static_cast<unsigned>(saved));
     return;
   }
   ESP_LOGI(TAG, "Restored input preference: %s", z407_input_to_string(input));
   this->current_input_ = input;
-  this->input_callbacks_.call(input);
 }
 
 void Z407Controller::save_input_preference_() {
-  if (!is_known_input_(this->current_input_))
+  if (!is_known_input(this->current_input_))
     return;
   uint8_t value = static_cast<uint8_t>(this->current_input_);
-  if (this->input_pref_.save(&value)) {
-    ESP_LOGD(TAG, "Saved input preference: %s",
-             z407_input_to_string(this->current_input_));
+  if (!this->input_pref_.save(&value)) {
+    ESP_LOGW(TAG, "Failed to save input preference");
+    return;
   }
+  // Default flash_write_interval is 1min — sync so a quick reboot keeps it.
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Saved input preference: %s",
+           z407_input_to_string(this->current_input_));
 }
 
 void Z407Controller::set_input_(Z407Input input) {
