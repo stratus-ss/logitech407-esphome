@@ -2,6 +2,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/core/log.h"
+#include "esphome/core/preferences.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/esp32_ble/ble_uuid.h"
 #include <vector>
@@ -112,6 +113,7 @@ class Z407Controller : public Component, public ble_client::BLEClientNode {
   Z407Input get_input() const { return this->current_input_; }
   bool is_connected() const { return this->state_ == Z407State::CONNECTED; }
   bool is_ready() const { return this->is_connected(); }
+  static bool is_known_input(Z407Input input);
 
   // Platform component registration
   void register_button(Z407Button *button) { this->buttons_.push_back(button); }
@@ -142,6 +144,9 @@ class Z407Controller : public Component, public ble_client::BLEClientNode {
   // State management
   void set_state_(Z407State state);
   void set_input_(Z407Input input);
+  void load_input_preference_();
+  void save_input_preference_();
+  void publish_current_input_();
   
   // Discovery mode
   void start_discovery_();
@@ -159,6 +164,9 @@ class Z407Controller : public Component, public ble_client::BLEClientNode {
   ble_client::BLEClient *client_{nullptr};
   Z407State state_{Z407State::DISCONNECTED};
   Z407Input current_input_{Z407Input::UNKNOWN};
+  ESPPreferenceObject input_pref_;
+  // Stable hash — not an EntityBase, so no make_entity_preference()
+  static constexpr uint32_t INPUT_PREF_HASH = 0x5A407001;
   
   // Configuration
   bool discovery_mode_{false};

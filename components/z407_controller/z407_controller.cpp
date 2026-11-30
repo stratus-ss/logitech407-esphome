@@ -1,12 +1,16 @@
 #include "z407_controller.h"
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
+#include <cinttypes>
 
 namespace esphome {
 namespace z407_controller {
 
 void Z407Controller::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Z407 Controller...");
+
+  this->input_pref_ = global_preferences->make_preference<uint8_t>(INPUT_PREF_HASH);
+  this->load_input_preference_();
   
   if (this->discovery_mode_) {
     ESP_LOGI(TAG, "Discovery mode enabled - will scan for Z407 devices");
@@ -47,9 +51,9 @@ void Z407Controller::dump_config() {
   if (!this->discovery_mode_) {
     ESP_LOGCONFIG(TAG, "  MAC Address: %s", this->client_->address_str());
     ESP_LOGCONFIG(TAG, "  Auto Reconnect: %s", YESNO(this->auto_reconnect_));
-    ESP_LOGCONFIG(TAG, "  Connection Timeout: %u ms", this->connection_timeout_);
+    ESP_LOGCONFIG(TAG, "  Connection Timeout: %" PRIu32 " ms", this->connection_timeout_);
   } else {
-    ESP_LOGCONFIG(TAG, "  Discovery Duration: %u ms", this->discovery_duration_);
+    ESP_LOGCONFIG(TAG, "  Discovery Duration: %" PRIu32 " ms", this->discovery_duration_);
   }
   ESP_LOGCONFIG(TAG, "  Registered Buttons: %d", this->buttons_.size());
   ESP_LOGCONFIG(TAG, "  Registered Selects: %d", this->selects_.size());
@@ -81,7 +85,9 @@ void Z407Controller::gattc_event_handler(esp_gattc_cb_event_t event,
       this->command_handle_ = 0;
       this->response_handle_ = 0;
       this->set_state_(Z407State::DISCONNECTED);
-      this->set_input_(Z407Input::UNKNOWN);
+      // Keep last known input — the protocol has no poll/query for current
+      // source, and clearing to UNKNOWN made HA show Unknown after every
+      // reconnect/reboot until the user switched input again.
       break;
     }
     
@@ -112,30 +118,35 @@ void Z407Controller::gattc_event_handler(esp_gattc_cb_event_t event,
       
       std::vector<uint8_t> data(param->notify.value, 
                                param->notify.value + param->notify.value_len);
-      
-      if (data.size() < 3) {
-        if (data.size() == 2) {
-          ESP_LOGD(TAG, "Short notification (2 bytes): %02X %02X", data[0], data[1]);
-        } else {
-          ESP_LOGW(TAG, "Short notification len=%d", (int)data.size());
-        }
+
+      if (data.empty()) {
+        ESP_LOGW(TAG, "Empty notification");
         return;
       }
-      
-      ESP_LOGD(TAG, "Received notification: %02X %02X %02X", data[0], data[1], data[2]);
+
+      // Command confirmations (0xCxxx) and status updates (0xCFxx) are 2 bytes.
+      // Handshake frames (0xD4xxxx) are 3 bytes. Do not require 3 bytes here —
+      // that used to drop every C1/CF frame, so input never updated or saved.
+      if (data.size() == 1) {
+        ESP_LOGW(TAG, "Short notification len=1: %02X", data[0]);
+        return;
+      }
+
+      if (data.size() >= 3) {
+        ESP_LOGD(TAG, "Received notification: %02X %02X %02X", data[0], data[1], data[2]);
+      } else {
+        ESP_LOGD(TAG, "Received notification: %02X %02X", data[0], data[1]);
+      }
       
       if (this->state_ == Z407State::HANDSHAKING) {
-        this->handle_handshake_response_(data);
+        if (data.size() >= 3)
+          this->handle_handshake_response_(data);
       } else if (this->state_ == Z407State::CONNECTED) {
-        // Check if it's a command confirmation or status update
-        if (data.size() >= 2) {
-          if (data[0] == 0xC0 || data[0] == 0xC1 || 
-              data[0] == 0xC2 || data[0] == 0xC3 ||
-              data[0] == 0xC5) {
-            this->handle_command_confirmation_(data);
-          } else if (data[0] == 0xCF) {
-            this->handle_status_update_(data);
-          }
+        if (data[0] == 0xC0 || data[0] == 0xC1 || data[0] == 0xC2 ||
+            data[0] == 0xC3 || data[0] == 0xC5) {
+          this->handle_command_confirmation_(data);
+        } else if (data[0] == 0xCF) {
+          this->handle_status_update_(data);
         }
       }
       break;
@@ -207,8 +218,10 @@ void Z407Controller::handle_handshake_response_(const std::vector<uint8_t> &data
     this->send_raw_command_(0x84, 0x00);
   }
   // Check for 0xD4 0x00 0x01 (response to acknowledge)
-  else if (data[0] == 0xD4 && data[1] == 0x00 && data[2] == 0x01) {
-    ESP_LOGI(TAG, "Handshake step 2 complete");
+  // Some older Z407 units reply with 0xD4 0x00 0x02 instead — treat the same.
+  else if (data[0] == 0xD4 && data[1] == 0x00 &&
+           (data[2] == 0x01 || data[2] == 0x02)) {
+    ESP_LOGI(TAG, "Handshake step 2 complete (0xD400%02X)", data[2]);
     this->handshake_step2_complete_ = true;
     // This is the last frame most Z407 firmware sends - treat it as fully
     // connected. The spec also lists a follow-up 0xD40003, but it is not
@@ -366,7 +379,52 @@ void Z407Controller::set_state_(Z407State state) {
              z407_state_to_string(state));
     this->state_ = state;
     this->state_callbacks_.call(state);
+    // Re-publish restored/last-known input once the link is up so the select
+    // entity is not left on HA "unknown" after reboot/reconnect.
+    if (state == Z407State::CONNECTED)
+      this->publish_current_input_();
   }
+}
+
+bool Z407Controller::is_known_input(Z407Input input) {
+  return input == Z407Input::BLUETOOTH || input == Z407Input::AUX ||
+         input == Z407Input::USB;
+}
+
+void Z407Controller::publish_current_input_() {
+  if (!is_known_input(this->current_input_))
+    return;
+  this->input_callbacks_.call(this->current_input_);
+}
+
+void Z407Controller::load_input_preference_() {
+  uint8_t saved = 0;
+  if (!this->input_pref_.load(&saved)) {
+    ESP_LOGI(TAG, "No saved input preference yet — switch input once to seed it");
+    return;
+  }
+  auto input = static_cast<Z407Input>(saved);
+  if (!is_known_input(input)) {
+    ESP_LOGW(TAG, "Ignoring invalid saved input value: %u",
+             static_cast<unsigned>(saved));
+    return;
+  }
+  ESP_LOGI(TAG, "Restored input preference: %s", z407_input_to_string(input));
+  this->current_input_ = input;
+}
+
+void Z407Controller::save_input_preference_() {
+  if (!is_known_input(this->current_input_))
+    return;
+  uint8_t value = static_cast<uint8_t>(this->current_input_);
+  if (!this->input_pref_.save(&value)) {
+    ESP_LOGW(TAG, "Failed to save input preference");
+    return;
+  }
+  // Default flash_write_interval is 1min — sync so a quick reboot keeps it.
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Saved input preference: %s",
+           z407_input_to_string(this->current_input_));
 }
 
 void Z407Controller::set_input_(Z407Input input) {
@@ -376,6 +434,7 @@ void Z407Controller::set_input_(Z407Input input) {
              z407_input_to_string(input));
     this->current_input_ = input;
     this->input_callbacks_.call(input);
+    this->save_input_preference_();
   }
 }
 
@@ -390,7 +449,7 @@ void Z407Controller::attempt_reconnect_() {
 }
 
 void Z407Controller::start_discovery_() {
-  ESP_LOGI(TAG, "Starting Z407 discovery for %u seconds", 
+  ESP_LOGI(TAG, "Starting Z407 discovery for %" PRIu32 " seconds",
            this->discovery_duration_ / 1000);
   
   // Discovery implementation would use esp32_ble_tracker
