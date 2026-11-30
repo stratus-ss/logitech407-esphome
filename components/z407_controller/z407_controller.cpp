@@ -1,6 +1,7 @@
 #include "z407_controller.h"
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
+#include <cinttypes>
 
 namespace esphome {
 namespace z407_controller {
@@ -47,9 +48,9 @@ void Z407Controller::dump_config() {
   if (!this->discovery_mode_) {
     ESP_LOGCONFIG(TAG, "  MAC Address: %s", this->client_->address_str());
     ESP_LOGCONFIG(TAG, "  Auto Reconnect: %s", YESNO(this->auto_reconnect_));
-    ESP_LOGCONFIG(TAG, "  Connection Timeout: %u ms", this->connection_timeout_);
+    ESP_LOGCONFIG(TAG, "  Connection Timeout: %" PRIu32 " ms", this->connection_timeout_);
   } else {
-    ESP_LOGCONFIG(TAG, "  Discovery Duration: %u ms", this->discovery_duration_);
+    ESP_LOGCONFIG(TAG, "  Discovery Duration: %" PRIu32 " ms", this->discovery_duration_);
   }
   ESP_LOGCONFIG(TAG, "  Registered Buttons: %d", this->buttons_.size());
   ESP_LOGCONFIG(TAG, "  Registered Selects: %d", this->selects_.size());
@@ -392,7 +393,7 @@ void Z407Controller::attempt_reconnect_() {
 }
 
 void Z407Controller::start_discovery_() {
-  ESP_LOGI(TAG, "Starting Z407 discovery for %u seconds", 
+  ESP_LOGI(TAG, "Starting Z407 discovery for %" PRIu32 " seconds",
            this->discovery_duration_ / 1000);
   
   // Discovery implementation would use esp32_ble_tracker
