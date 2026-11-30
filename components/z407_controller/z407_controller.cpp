@@ -207,8 +207,10 @@ void Z407Controller::handle_handshake_response_(const std::vector<uint8_t> &data
     this->send_raw_command_(0x84, 0x00);
   }
   // Check for 0xD4 0x00 0x01 (response to acknowledge)
-  else if (data[0] == 0xD4 && data[1] == 0x00 && data[2] == 0x01) {
-    ESP_LOGI(TAG, "Handshake step 2 complete");
+  // Some older Z407 units reply with 0xD4 0x00 0x02 instead — treat the same.
+  else if (data[0] == 0xD4 && data[1] == 0x00 &&
+           (data[2] == 0x01 || data[2] == 0x02)) {
+    ESP_LOGI(TAG, "Handshake step 2 complete (0xD400%02X)", data[2]);
     this->handshake_step2_complete_ = true;
     // This is the last frame most Z407 firmware sends - treat it as fully
     // connected. The spec also lists a follow-up 0xD40003, but it is not
