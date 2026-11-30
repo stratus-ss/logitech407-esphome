@@ -118,30 +118,35 @@ void Z407Controller::gattc_event_handler(esp_gattc_cb_event_t event,
       
       std::vector<uint8_t> data(param->notify.value, 
                                param->notify.value + param->notify.value_len);
-      
-      if (data.size() < 3) {
-        if (data.size() == 2) {
-          ESP_LOGD(TAG, "Short notification (2 bytes): %02X %02X", data[0], data[1]);
-        } else {
-          ESP_LOGW(TAG, "Short notification len=%d", (int)data.size());
-        }
+
+      if (data.empty()) {
+        ESP_LOGW(TAG, "Empty notification");
         return;
       }
-      
-      ESP_LOGD(TAG, "Received notification: %02X %02X %02X", data[0], data[1], data[2]);
+
+      // Command confirmations (0xCxxx) and status updates (0xCFxx) are 2 bytes.
+      // Handshake frames (0xD4xxxx) are 3 bytes. Do not require 3 bytes here —
+      // that used to drop every C1/CF frame, so input never updated or saved.
+      if (data.size() == 1) {
+        ESP_LOGW(TAG, "Short notification len=1: %02X", data[0]);
+        return;
+      }
+
+      if (data.size() >= 3) {
+        ESP_LOGD(TAG, "Received notification: %02X %02X %02X", data[0], data[1], data[2]);
+      } else {
+        ESP_LOGD(TAG, "Received notification: %02X %02X", data[0], data[1]);
+      }
       
       if (this->state_ == Z407State::HANDSHAKING) {
-        this->handle_handshake_response_(data);
+        if (data.size() >= 3)
+          this->handle_handshake_response_(data);
       } else if (this->state_ == Z407State::CONNECTED) {
-        // Check if it's a command confirmation or status update
-        if (data.size() >= 2) {
-          if (data[0] == 0xC0 || data[0] == 0xC1 || 
-              data[0] == 0xC2 || data[0] == 0xC3 ||
-              data[0] == 0xC5) {
-            this->handle_command_confirmation_(data);
-          } else if (data[0] == 0xCF) {
-            this->handle_status_update_(data);
-          }
+        if (data[0] == 0xC0 || data[0] == 0xC1 || data[0] == 0xC2 ||
+            data[0] == 0xC3 || data[0] == 0xC5) {
+          this->handle_command_confirmation_(data);
+        } else if (data[0] == 0xCF) {
+          this->handle_status_update_(data);
         }
       }
       break;
